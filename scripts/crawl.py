@@ -20,7 +20,7 @@ HEADERS = {'User-Agent': 'CAU-Logistics-Calendar/1.1 (public notice index; low-f
 ID_RE = re.compile(r"view\(['\"](\d+)['\"]")
 DATE_RE = re.compile(r'^(20\d{2})[./-](\d{1,2})[./-](\d{1,2})$')
 FULL = r'(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})\s*일?'
-LABEL = re.compile(r'(신청\s*기간|접수\s*기간|지원\s*기간|모집\s*기간|제출\s*기간|행사\s*기간|진행\s*기간|운영\s*기간|신청\s*시작|접수\s*시작|모집\s*시작|신청\s*마감|접수\s*마감|행사\s*일시|개최\s*일시)\s*[:：]?\s*')
+LABEL = re.compile(r'((?:신청|접수|지원|모집|제출)\s*(?:기간|시작일?|마감일?|기한)|(?:행사|진행|운영)\s*기간|(?:행사|개최|면접)\s*(?:일시|일정|일자|일)|(?:결과|합격자|선정결과)\s*발표)\s*[:：]?\s*')
 
 
 def iso(y, m, d):
@@ -68,34 +68,53 @@ def student_council_notice(body, notice):
     ))
 
 
+
+def parse_labeled_dates(body, label, pattern):
+    # Limit extraction to the current field; accept line breaks inside dates.
+    raw = body[label.end():label.end()+145]
+    next_label = pattern.search(raw)
+    if next_label:
+        raw = raw[:next_label.start()]
+    segment = re.sub(r'\s+', ' ', raw).strip()
+    first = re.match(r'\s*' + FULL + r'(?!\d)', segment)
+    if not first:
+        return None
+    start = iso(*first.groups())
+    if not start:
+        return None
+    tail = segment[first.end():]
+    # Optional punctuation, weekday and clock before the range separator.
+    tail = re.sub(r'^\s*\.?\s*(?:\([월화수목금토일](?:요일)?\))?\s*(?:\d{1,2}:\d{2})?\s*', '', tail)
+    sep = re.match(r'(?:[~～∼–—-]|부터)\s*', tail)
+    end = start
+    if sep:
+        rest = tail[sep.end():]
+        full = re.match(FULL + r'(?!\d)', rest)
+        short = re.match(r'(?:(\d{1,2})\s*[.\-/월]\s*)?(\d{1,2})(?!\d)\s*일?', rest)
+        if full:
+            end = iso(*full.groups())
+        elif short:
+            end = iso(first.group(1), short.group(1) or first.group(2), short.group(2))
+        else:
+            return None
+    elif '기간' in label.group(1) and not re.match(r'까지', tail):
+        return None
+    if not end or end < start or (date.fromisoformat(end)-date.fromisoformat(start)).days > 180:
+        return None
+    return start, end, segment
+
 def extract_events(body, notice):
     events = []
     council = student_council_notice(body, notice)
     for label in LABEL.finditer(body):
-        segment = body[label.end():label.end()+145].split('\n')[0]
-        dates = list(re.finditer(FULL, segment))
-        if not dates:
+        parsed = parse_labeled_dates(body, label, LABEL)
+        if not parsed:
             continue
-        start = iso(*dates[0].groups())
-        if not start:
-            continue
-        end = start
-        if len(dates) > 1:
-            between = segment[dates[0].end():dates[1].start()]
-            if not re.search(r'[~～∼–—-]|부터|까지', between):
-                continue
-            end = iso(*dates[1].groups())
-        else:
-            suffix = segment[dates[0].end():]
-            short = re.match(r'\s*[~～∼–—-]\s*(?:(\d{1,2})\s*[.\-/월]\s*)?(\d{1,2})\s*일?', suffix)
-            if short:
-                end = iso(dates[0].group(1), short.group(1) or dates[0].group(2), short.group(2))
-        if not end or end < start or (date.fromisoformat(end)-date.fromisoformat(start)).days > 180:
-            continue
+        start, end, segment = parsed
         text = notice['title'] + ' ' + label.group(1)
         category = ('학생회' if council else '장학금' if '장학' in text else '인턴십' if re.search('인턴|현장실습|채용', text)
                     else '학사' if re.search('수강|학점|등록|졸업|학사', text) else '행사')
-        event = {'id': f"{notice['id']}-{start}-{end}-{label.start()}", 'title': notice['title'] + ' · ' + label.group(1),
+        event = {'id': f"{notice['id']}-{start}-{end}-{label.start()}", 'title': notice['title'] + ' · ' + (label.group(1).replace('기간', '마감') if start == end and '기간' in label.group(1) and '까지' in segment else label.group(1)),
                  'start': start, 'end': end, 'category': category, 'url': notice['url'],
                  'notice_id': notice['id'], 'evidence': label.group(1) + ': ' + segment[:100]}
         if not any(e['start'] == start and e['end'] == end and e['title'] == event['title'] for e in events):
@@ -133,7 +152,7 @@ def extract_events(body, notice):
     # show its publication date as an announcement, NOT an application start date.
     # Never infer a deadline from the event date or the publication date.
     if (re.search(r'선착순', body) and re.search(r'신청|모집|접수', body)
-            and not any(re.search(r'신청\s*기간|접수\s*기간|모집\s*기간|신청\s*시작|접수\s*시작',
+            and not any(re.search(r'(?:신청|접수|모집|지원|제출)\s*(?:기간|시작|마감|기한)',
                                   e.get('title', '')) for e in events)):
         published = notice['date']
         if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', published):
@@ -278,41 +297,21 @@ def crawl_board(max_pages=30, delay=3.0, base=BASE, jobs=False):
 # 채용공고: 명시적인 지원/접수/모집기간 또는 마감일만 일정으로 생성.
 # 게시일, 행사일, 선착순 문구만으로는 캘린더 일정을 만들지 않습니다.
 JOB_LABEL = re.compile(
-    r'(지원\s*기간|접수\s*기간|모집\s*기간|채용\s*기간|'
-    r'지원\s*마감(?:일)?|접수\s*마감(?:일)?|모집\s*마감(?:일)?|'
-    r'서류\s*마감(?:일)?|지원\s*기한|접수\s*기한|모집\s*기한)\s*[:：]?\s*'
+    r'((?:신청|지원|접수|모집|채용|제출)\s*기간|'
+    r'(?:신청|지원|접수|모집|제출|서류)\s*(?:마감(?:일)?|기한))\s*[:：]?\s*'
 )
 
 
 def extract_job_events(body, notice):
     events = []
     for label in JOB_LABEL.finditer(body):
-        segment = body[label.end():label.end()+145].split('\n')[0]
-        dates = list(re.finditer(FULL, segment))
-        if not dates:
+        parsed = parse_labeled_dates(body, label, JOB_LABEL)
+        if not parsed:
             continue
-        start = iso(*dates[0].groups())
-        if not start:
-            continue
-        end = start
-        if len(dates) > 1:
-            between = segment[dates[0].end():dates[1].start()]
-            if not re.search(r'[~～∼–—-]|부터|까지', between):
-                continue
-            end = iso(*dates[1].groups())
-        elif re.search(r'기간', label.group(1)):
-            suffix = segment[dates[0].end():]
-            short = re.match(r'\s*[~～∼–—-]\s*(?:(\d{1,2})\s*[.\-/월]\s*)?(\d{1,2})\s*일?', suffix)
-            if short:
-                end = iso(dates[0].group(1), short.group(1) or dates[0].group(2), short.group(2))
-            else:
-                # 기간 시작일만 있으면 종료일을 추측하지 않습니다.
-                continue
-        if not end or end < start or (date.fromisoformat(end) - date.fromisoformat(start)).days > 180:
-            continue
+        start, end, segment = parsed
         event = {
             'id': f"{notice['id']}-{start}-{end}-{label.start()}",
-            'title': notice['title'] + ' · ' + label.group(1),
+            'title': notice['title'] + ' · ' + (label.group(1).replace('기간', '마감') if start == end and '기간' in label.group(1) and '까지' in segment else label.group(1)),
             'start': start, 'end': end, 'category': '인턴십',
             'source': '채용공고', 'url': notice['url'],
             'notice_id': notice['id'], 'evidence': label.group(1) + ': ' + segment[:100]
