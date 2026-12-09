@@ -84,7 +84,11 @@ try {const saved=JSON.parse(localStorage.getItem(storageKey)||'[]');if(Array.isA
 const colors={'인턴십':'#97539e','장학금':'#148b9c','학사':'#3b72b9','행사':'#b18a2d','학생회':'#e87950'};
 const isStudentCouncil=text=>/학생\s*회|학생자치|학생회장|학생회비/.test(text||'');
 const applyStudentCouncilCategory=e=>({...e,category:isStudentCouncil(e.title+' '+(e.evidence||''))?'학생회':e.category});
-let shownYear=2026,shownMonth=10,selected='2026-10-14',selectedEvent=null;
+const initialDate = new Date();
+let shownYear = initialDate.getFullYear();
+let shownMonth = initialDate.getMonth() + 1;
+let selected = `${shownYear}-${String(shownMonth).padStart(2,'0')}-${String(initialDate.getDate()).padStart(2,'0')}`;
+let selectedEvent = null;
 const $=id=>document.getElementById(id);
 const fmt=(y,m,d)=>`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
 const utc=s=>new Date(s+'T00:00:00Z');
