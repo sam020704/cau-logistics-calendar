@@ -103,6 +103,31 @@ def parse_labeled_dates(body, label, pattern):
         return None
     return start, end, segment
 
+def display_deadline(body, notice, label, pattern, start, end, segment):
+    name = label.group(1)
+    evidence = name + ': ' + segment[:100]
+    compact = re.sub(r'\s+', '', name)
+    deadline = re.fullmatch(r'(?:신청|접수|지원|모집|채용|제출|서류)(?:마감일?|기한)', compact)
+    until = re.fullmatch(r'(?:신청|접수|지원|모집|채용|제출)기간', compact) and '까지' in segment
+    if start == end and until:
+        name = name.replace('기간', '마감')
+    if start == end and (deadline or until):
+        # Prefer an explicit start or range over a publication-date fallback.
+        for other in LABEL.finditer(body):
+            other_name = re.sub(r'\s+', '', other.group(1))
+            if not re.fullmatch(r'(?:신청|접수|지원|모집|제출)(?:시작일?|기간)', other_name):
+                continue
+            parsed = parse_labeled_dates(body, other, LABEL)
+            if parsed and parsed[0] <= end and (parsed[0] < parsed[1] and parsed[1] == end or '시작' in other_name):
+                return parsed[0], end, name, evidence + ' / 명시된 시작일 사용'
+        published = notice['date']
+        if published < end:
+            start = published
+            name += ' (게시일~마감일)'
+            evidence += ' / 표시 시작일은 공지 게시일이며 실제 신청 시작일은 미확인.'
+    return start, end, name, evidence
+
+
 def extract_events(body, notice):
     events = []
     council = student_council_notice(body, notice)
@@ -111,12 +136,13 @@ def extract_events(body, notice):
         if not parsed:
             continue
         start, end, segment = parsed
+        start, end, display_name, evidence = display_deadline(body, notice, label, LABEL, start, end, segment)
         text = notice['title'] + ' ' + label.group(1)
         category = ('학생회' if council else '장학금' if '장학' in text else '인턴십' if re.search('인턴|현장실습|채용', text)
                     else '학사' if re.search('수강|학점|등록|졸업|학사', text) else '행사')
-        event = {'id': f"{notice['id']}-{start}-{end}-{label.start()}", 'title': notice['title'] + ' · ' + (label.group(1).replace('기간', '마감') if start == end and '기간' in label.group(1) and '까지' in segment else label.group(1)),
+        event = {'id': f"{notice['id']}-{start}-{end}-{label.start()}", 'title': notice['title'] + ' · ' + display_name,
                  'start': start, 'end': end, 'category': category, 'url': notice['url'],
-                 'notice_id': notice['id'], 'evidence': label.group(1) + ': ' + segment[:100]}
+                 'notice_id': notice['id'], 'evidence': evidence}
         if not any(e['start'] == start and e['end'] == end and e['title'] == event['title'] for e in events):
             events.append(event)
     # A heading followed by individually dated visits/events (e.g. "견학 및 행사 일정").
@@ -309,12 +335,13 @@ def extract_job_events(body, notice):
         if not parsed:
             continue
         start, end, segment = parsed
+        start, end, display_name, evidence = display_deadline(body, notice, label, JOB_LABEL, start, end, segment)
         event = {
             'id': f"{notice['id']}-{start}-{end}-{label.start()}",
-            'title': notice['title'] + ' · ' + (label.group(1).replace('기간', '마감') if start == end and '기간' in label.group(1) and '까지' in segment else label.group(1)),
+            'title': notice['title'] + ' · ' + display_name,
             'start': start, 'end': end, 'category': '인턴십',
             'source': '채용공고', 'url': notice['url'],
-            'notice_id': notice['id'], 'evidence': label.group(1) + ': ' + segment[:100]
+            'notice_id': notice['id'], 'evidence': evidence
         }
         if not any(e['start'] == start and e['end'] == end and e['title'] == event['title'] for e in events):
             events.append(event)
