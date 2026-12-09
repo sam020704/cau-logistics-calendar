@@ -123,7 +123,6 @@ def display_deadline(body, notice, label, pattern, start, end, segment):
         published = notice['date']
         if published < end:
             start = published
-            name += ' (게시일~마감일)'
             evidence += ' / 표시 시작일은 공지 게시일이며 실제 신청 시작일은 미확인.'
     return start, end, name, evidence
 
